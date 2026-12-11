@@ -1,0 +1,144 @@
+/** These types mirror the small Python API contracts in regtrace/models.py. */
+export type NodeKind =
+  | "source"
+  | "requirement"
+  | "control"
+  | "system"
+  | "evidence"
+  | "model"
+  | "prompt";
+export type Decision = "APPROVED" | "REJECTED";
+export type AnalysisStatus = "PENDING_REVIEW" | Decision;
+
+export interface GraphNode {
+  id: string;
+  kind: NodeKind;
+  label: string;
+  description: string;
+  owner: string;
+  version: string;
+  source_url?: string | null;
+  provenance?: string;
+}
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string;
+  rationale: string;
+  verified: boolean;
+}
+export interface GraphSnapshot {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+export interface Scenario {
+  id: string;
+  title: string;
+  description: string;
+  changed_node_ids: string[];
+  from_version: string;
+  to_version: string;
+  simulated: boolean;
+}
+export interface Source {
+  id: string;
+  title: string;
+  kind: string;
+  url?: string | null;
+  version: string;
+  description: string;
+}
+export interface Workspace extends GraphSnapshot {
+  name: string;
+  description: string;
+  revision: string;
+  scenarios: Scenario[];
+  sources: Source[];
+}
+export interface ImpactPath {
+  node_ids: string[];
+  edge_ids: string[];
+  explanation: string;
+}
+export interface Finding {
+  node_id: string;
+  kind: NodeKind;
+  label: string;
+  reason: string;
+  action: string;
+  paths: ImpactPath[];
+}
+export interface Review {
+  decision: Decision;
+  reviewer: string;
+  rationale: string;
+  reviewed_at: string;
+}
+export interface Analysis {
+  id: string;
+  scenario_id: string;
+  title: string;
+  status: AnalysisStatus;
+  created_at: string;
+  graph_revision: string;
+  graph_snapshot: GraphSnapshot;
+  scenario: Scenario;
+  changed_node_ids: string[];
+  findings: Finding[];
+  unaffected_node_ids: string[];
+  warnings: string[];
+  review: Review | null;
+}
+export interface Citation {
+  id: string;
+  source_id: string;
+  title: string;
+  text: string;
+  section: string;
+  url?: string | null;
+  source_kind: string;
+  version: string;
+}
+export interface SearchResult {
+  mode: "extractive";
+  abstained: boolean;
+  answer: string;
+  citations: Citation[];
+  related_node_ids: string[];
+  message: string;
+}
+
+export function kindLabel(kind: NodeKind): string {
+  return {
+    source: "Source",
+    requirement: "Requirement",
+    control: "Control",
+    system: "AI system",
+    evidence: "Evidence",
+    model: "Model",
+    prompt: "Prompt",
+  }[kind];
+}
+export function statusLabel(status: AnalysisStatus): string {
+  return {
+    PENDING_REVIEW: "Pending review",
+    APPROVED: "Approved plan",
+    REJECTED: "Rejected plan",
+  }[status];
+}
+export function statusClass(status: AnalysisStatus): string {
+  return {
+    PENDING_REVIEW: "pending",
+    APPROVED: "approved",
+    REJECTED: "rejected",
+  }[status];
+}
+export function sourceURL(value?: string | null): string | null {
+  try {
+    const url = new URL(value || "");
+    return ["http:", "https:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}

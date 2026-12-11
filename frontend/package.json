@@ -1,0 +1,25 @@
+{
+  "name": "regtrace-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "ng serve --proxy-config proxy.conf.json",
+    "build": "ng build",
+    "check": "ng build --configuration development"
+  },
+  "dependencies": {
+    "@angular/common": "21.2.27",
+    "@angular/compiler": "21.2.27",
+    "@angular/core": "21.2.27",
+    "@angular/forms": "21.2.27",
+    "@angular/platform-browser": "21.2.27",
+    "rxjs": "~7.8.2",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@angular/build": "^21.2.0",
+    "@angular/cli": "^21.2.0",
+    "typescript": "~5.9.3"
+  },
+  "engines": { "node": ">=20.19.0" }
+}
