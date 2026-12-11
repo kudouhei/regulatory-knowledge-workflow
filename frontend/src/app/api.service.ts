@@ -1,7 +1,13 @@
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { Injectable, inject } from "@angular/core";
 import { firstValueFrom } from "rxjs";
-import { Analysis, Decision, SearchResult, Workspace } from "./models";
+import {
+  Analysis,
+  Decision,
+  Integrations,
+  SearchResult,
+  Workspace,
+} from "./models";
 
 /** One transport boundary: components never know how JSON requests are built. */
 @Injectable({ providedIn: "root" })
@@ -9,6 +15,9 @@ export class ApiService {
   private readonly http = inject(HttpClient);
   workspace(): Promise<Workspace> {
     return firstValueFrom(this.http.get<Workspace>("/api/workspace"));
+  }
+  integrations(): Promise<Integrations> {
+    return firstValueFrom(this.http.get<Integrations>("/api/integrations"));
   }
   analyses(): Promise<Analysis[]> {
     return firstValueFrom(this.http.get<Analysis[]>("/api/analyses"));

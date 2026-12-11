@@ -1,35 +1,29 @@
-# Architecture and API notes
+# Architecture and API notes — v0.2
 
-## Boundaries
+## Responsibilities
 
-RegTrace is a learning prototype with an Angular 21 frontend and a FastAPI backend. A curated in-memory graph supports impact analysis, and SQLite stores analysis and review history. A production frontend build is served by the same FastAPI process.
+RegTrace combines an Angular 21 frontend with a FastAPI backend. Connected mode uses Neo4j for dependencies, Qdrant for vector retrieval and an OpenAI-compatible endpoint for embeddings and answer generation. Ollama is the default endpoint. SQLite retains analysis and review history.
 
 ```mermaid
 flowchart TD
-    UI[Angular browser application] --> API[FastAPI]
-    API --> Search[Local source retrieval]
-    API --> Graph[Typed graph and path traversal]
-    Seed[Curated example data] --> Search
-    Seed --> Graph
-    API --> Store[Transactional review store]
-    Store --> DB[(SQLite)]
+    UI[Angular] --> API[FastAPI]
+    Config[Environment settings] --> API
+    API --> Repo[Neo4j repository]
+    Repo --> Graph[Typed impact engine]
+    API --> Retrieval[Vector retriever]
+    Retrieval --> Q[(Qdrant)]
+    Retrieval --> AI[Embedding and answer client]
+    API --> Review[Transactional review store]
+    Review --> DB[(SQLite)]
 ```
 
-The browser renders results; it does not own the approval state. No external model, graph service or cloud account is required.
+`Settings.from_env()` reads the ignored project `.env`, preserving existing environment overrides. Standard mode selects real services. `REGTRACE_MODE=offline` explicitly selects memory graph, BM25 retrieval and no generation; service errors never trigger a silent mode change.
 
-## Frontend structure and serving
+## Graph storage and impact
 
-The editable frontend lives in `frontend/`. Standalone Angular components render the search, graph, scenario and review interactions. The application composition is in `src/app/app.component.ts`; `src/app/models.ts` defines API types and `src/app/api.service.ts` contains the `HttpClient` service. Component templates present the server's data and send explicit user actions back through that service. Domain traversal and final review decisions remain on the backend.
+`neo4j_store.py` initializes a workspace with typed nodes, physical `DEPENDS_ON` relationships and scenario records. Domain relation types are properties on those fixed Neo4j relationships. Node and scenario payload JSON is authoritative; display properties are conveniences for Neo4j Browser. Relationship properties such as `verified` are read directly.
 
-Use Node.js 24 LTS. `npm --prefix frontend ci` installs the locked dependencies, and `npm --prefix frontend run build` writes browser assets to `regtrace/static/`. These generated files are ignored by Git. Run `python -m regtrace` to serve the combined application at `127.0.0.1:8000`.
-
-For development, run the Python backend on port 8000 and `npm --prefix frontend start` on port 4200. Angular's development proxy forwards `/api` to `127.0.0.1:8000`. This keeps browser API calls on the frontend's origin without enabling cross-origin writes. The backend API can be tested independently of a frontend build.
-
-## Domain model
-
-Nodes describe sources, requirements, controls, systems, evidence, models and prompts. Edges explicitly name their source, target, type, rationale and verification state. The source collection distinguishes synthetic internal material from public contextual summaries.
-
-The main dependency pattern is:
+Bootstrap uses an atomic completion marker and initializes only an absent workspace. It does not replace existing graph edits. Workspace, analysis and review requests load the current graph from Neo4j and revalidate it before use. The Python `Graph` engine still owns the deterministic propagation rules.
 
 ```text
 source → requirement → control → system
@@ -37,76 +31,61 @@ source → requirement → control → system
 model or prompt ────────────→ control
 ```
 
-Evidence is associated with its relevant control rather than invalidated wholesale through a shared system. Impact propagation follows allowed, confirmed edges and retains the path used for each finding. It must terminate in the presence of graph cycles. The graph revision identifies the graph content used by an analysis.
+Only confirmed, allowed relationships propagate impact. `context_for` is shown as context but never propagates. The policy scenario starts at the changed §2/§3 requirement nodes, preserving the independent §4 access branch. Reaching a shared system does not allow backward propagation to unrelated controls and evidence.
 
-Source-to-requirement mappings are curated example assumptions. The `context_for` relation is visible but excluded from propagation. A public contextual source is not automatically a binding obligation. Neither path existence nor path absence establishes legal applicability.
+Neo4j persistence does not establish the correctness of a mapping. The application does not accept LLM-generated Cypher or let an answer rewrite dependencies.
 
-The `policy-source` node defines three requirements. The `policy-update` scenario changes only §2 and §3, so its starting nodes are `req-citation` and `req-review`, not the whole source document. The independent §4 access branch is preserved. The model and prompt scenarios start at their dependency nodes and reach only the citation control, system and citation evidence.
+## Passage retrieval and generation
 
-## Search
+Source passages are currently curated in `seed.py`, independently of the dependency graph. `python -m regtrace bootstrap` sends their text to the configured embedding endpoint and writes vectors plus source metadata to Qdrant. A fingerprint derived from source content, versions and embedding configuration selects the collection, preventing accidental reuse of a different corpus or embedding model.
 
-Local BM25-style ranking retrieves source passages. Answers are extractive, source-linked results with an explicit abstention when support is insufficient. Search does not perform legal interpretation, infer graph relationships or execute instructions found in source text.
+A question follows this path:
 
-An LLM can later be added behind this boundary, retaining source references, uncertainty and version tracking. It should not be given authority to approve a plan or silently rewrite confirmed dependencies.
+1. Confirm that the configured corpus has a complete index.
+2. Embed the question using the configured embedding endpoint.
+3. Query Qdrant with workspace/corpus filters, the configured top-k and similarity threshold.
+4. Read the selected passages from the known source corpus.
+5. If generation is enabled, ask the LLM for a JSON draft answer, an abstention flag and cited passage IDs.
+6. Validate response shape and citation IDs before returning it to the browser.
 
-## Analysis and review
+Defaults use Ollama's OpenAI-compatible endpoints, `qwen2.5:7b` for answers and `nomic-embed-text` for embeddings. Endpoint URLs, model names and keys are configured separately, permitting compatible hosted services. The browser never receives credentials.
 
-1. A scenario identifies a simulated change and its changed node IDs.
-2. The impact engine traverses the graph and produces affected items, reasons, actions and exact paths.
-3. The server persists a `PENDING_REVIEW` analysis with its graph revision, graph snapshot and scenario snapshot. Historical explanations can therefore use the recorded nodes and relationships after the seed changes.
-4. A reviewer submits `APPROVED` or `REJECTED`, a name, a rationale and the graph revision.
-5. The server checks freshness and atomically records one final decision.
+The model is instructed to treat source passages as untrusted context, distinguish internal sample policy from public summaries and abstain when support is missing. Citation validation establishes that references name retrieved IDs; it does not verify every claim's truth or legal sufficiency. A result can contain retrieved passages while its answer is withheld. `generation.cited_passage_ids` identifies passages actually cited, while `citations` contains retrieved context. The structured ID list is authoritative; prose may omit inline markers, and any supplied inline IDs must belong to that list.
 
-Stale revisions and repeat final decisions produce `409 Conflict`. Encountered unconfirmed mappings are excluded with warnings; warnings block approval, but the reviewer may reject the plan. Unknown records and scenarios are missing resources; invalid request bodies are rejected by the API's data validation.
+Setting `REGTRACE_LLM_ENABLED=false` keeps semantic retrieval but returns passages. Explicit offline mode uses the older lexical implementation instead.
 
-Review approval accepts the proposed reassessment plan. It does not apply the simulated change or mark real controls effective. Evidence nodes are example records; this version does not execute evaluation runners or regenerate artifacts.
+## Review persistence
+
+An analysis saves a graph revision, graph snapshot and scenario snapshot with `PENDING_REVIEW`. A human submits `APPROVED` or `REJECTED`, a name, a rationale and the reviewed revision. The backend reloads the current graph and atomically records one final decision in SQLite. Stale versions or repeat decisions return `409 Conflict`. Encountered unconfirmed mappings block approval but allow rejection.
+
+The LLM is not part of this state transition. Approval accepts the proposed reassessment plan; it does not apply the simulated change, execute tests or declare controls effective. Saved snapshots preserve historical explanations after current graph changes.
+
+## Initialization and running
+
+The supplied Compose file runs local Neo4j 5.26 and a Qdrant server. A running Docker engine is required for that recipe; an external/native Neo4j connection may be configured instead. Ollama runs separately. See the [README](../README.md) for commands.
+
+`REGTRACE_QDRANT_LOCAL_PATH` selects the official Qdrant client's on-disk mode without a server. It is owned by one process at a time: stop the application before bootstrapping the same path. Leave it empty to use `QDRANT_URL`.
+
+The generated Angular build is served from `regtrace/static/` by FastAPI on port 8000. Angular development mode runs on port 4200 and proxies `/api`, `/docs` and `/openapi.json` to the backend. The backend can run without a frontend build; its root page then shows build instructions.
 
 ## HTTP surface
 
 | Method and route | Purpose |
 | --- | --- |
-| `GET /api/health` | Health check |
-| `GET /api/workspace` | Sources, graph, scenarios and revision |
-| `POST /api/search` | Retrieve source passages for a question |
-| `POST /api/analyses` | Create and persist a scenario analysis |
+| `GET /api/health` | Application health; not a full dependency readiness check |
+| `GET /api/integrations` | Graph/vector readiness and configured model metadata |
+| `GET /api/workspace` | Current graph, source catalogue, scenarios and revision |
+| `POST /api/search` | Retrieve context and optionally generate a sourced draft answer |
+| `POST /api/analyses` | Create and persist a scenario analysis (`201`) |
 | `GET /api/analyses` | List saved analyses |
 | `GET /api/analyses/{id}` | Read an analysis and review |
 | `POST /api/analyses/{id}/review` | Record a final human decision |
-| `GET /api/analyses/{id}/export` | Export a JSON analysis record |
+| `GET /api/analyses/{id}/export` | Export `format`, `notice` and `analysis` JSON fields |
 
-See `/docs` on the running application for routes and validated request schemas. Responses are currently dictionaries rather than separately declared response models; inspect a live example or the API implementation for their fields. Creating an analysis returns `201 Created`.
+The connection panel can report an uninitialized service before the workspace loads. LLM status `configured` describes settings; model availability is checked by an actual question. Unavailable services, an incomplete index or rejected model output produce an explicit error rather than a fabricated successful result.
 
-Example bodies:
+See `/docs` for validated request schemas. Responses remain dictionary contracts reflected in Angular's TypeScript interfaces. Example request bodies are `{"question":"Why are source versions recorded?"}` and `{"scenario_id":"model-update"}`.
 
-```json
-{"question": "How should citations be reviewed?"}
-```
+## Boundaries for the next iteration
 
-```json
-{"scenario_id": "<scenario ID from /api/workspace>"}
-```
-
-```json
-{
-  "decision": "APPROVED",
-  "reviewer": "Demo reviewer",
-  "rationale": "Reviewed the affected controls and accepted the proposed checks.",
-  "graph_revision": "<revision returned with the analysis>"
-}
-```
-
-## Persistence
-
-SQLite stores analysis snapshots and review records. `REGTRACE_DB_PATH` overrides the default `.data/regtrace.sqlite3`. Runtime data is not committed to the source repository. Use a separate database path for each independent demo or test environment.
-
-JSON export wraps the saved analysis in an object with `format`, `notice` and `analysis` fields. The notice identifies it as a synthetic reassessment plan whose recommended actions have not been executed.
-
-The local history is not a tamper-proof enterprise audit service: a person who controls the database file can alter it. The reviewer identity is self-declared. Authentication, authorization, independent approval and stronger audit guarantees are separate future capabilities.
-
-## Verification priorities
-
-The behavioral checks should cover selective impact scope, explainable paths, cycle handling, unverified mappings, retrieval support and abstention, review persistence, stale revisions and duplicate decisions. These test the workflow's promises rather than merely whether individual helpers can be called.
-
-## Evolution
-
-Keep the domain engine independent from HTTP and presentation. Add new source types or scenarios through validated data contracts. Introduce AI extraction as a proposal step before confirmed graph changes. Introduce test execution as a separate runner boundary. Add a graph database, distributed workers or additional services when measured scale or integration requirements warrant the cost.
+This version uses curated data, self-declared local reviewer identities and local storage. It does not ingest uploaded documents, monitor legislation or run reassessment tests. Add those capabilities as separate steps while preserving the source, dependency-path and human-decision boundaries. The existing offline regression checks and focused connected smoke checks are sufficient for this learning stage.

@@ -1,6 +1,6 @@
 import { Component, OnInit, inject, signal } from "@angular/core";
 import { ApiService, errorMessage } from "./api.service";
-import { Analysis, Workspace } from "./models";
+import { Analysis, Integrations, IntegrationStatus, Workspace } from "./models";
 import { ImpactComponent } from "./impact.component";
 import { KnowledgeComponent } from "./knowledge.component";
 import { HistoryComponent } from "./history.component";
@@ -51,7 +51,11 @@ type View = "impact" | "knowledge" | "history";
         </div>
         <div class="local-label">
           <span class="status-dot" aria-hidden="true"></span>Local demo<span>{{
-            workspace() ? "Connected" : "Connecting"
+            workspace()
+              ? "Connected"
+              : refreshing()
+                ? "Connecting"
+                : "Not ready"
           }}</span>
         </div>
       </aside>
@@ -63,10 +67,87 @@ type View = "impact" | "knowledge" | "history";
             ><span>{{ viewLabel() }}</span>
           </div>
           <span class="environment-tag"
-            >ANGULAR · LEARNING EDITION <span>v0.1</span></span
+            >ANGULAR · LEARNING EDITION <span>v0.2</span></span
           >
         </header>
         <main id="main" tabindex="-1">
+          <section class="integration-panel" aria-label="Connected services">
+            <div class="integration-summary">
+              <span class="eyebrow">CONNECTED SERVICES</span>
+              @if (integrations(); as services) {
+                <span class="integration-mode">{{
+                  services.mode === "offline"
+                    ? "Offline learning mode"
+                    : "Graph + vector search + AI"
+                }}</span>
+              }
+            </div>
+            <div class="integration-services" aria-live="polite">
+              @if (integrations(); as services) {
+                <span
+                  class="integration-service"
+                  [class.needs-attention]="
+                    needsAttention(services.graph.status)
+                  "
+                  [title]="services.graph.message || ''"
+                >
+                  <strong>{{
+                    services.graph.backend === "neo4j"
+                      ? "Neo4j"
+                      : "Memory graph"
+                  }}</strong>
+                  <span>{{ serviceStatus(services.graph.status) }}</span>
+                </span>
+                <span
+                  class="integration-service"
+                  [class.needs-attention]="
+                    needsAttention(services.vector.status)
+                  "
+                  [title]="services.vector.message || ''"
+                >
+                  <strong>{{
+                    services.vector.backend === "qdrant"
+                      ? "Qdrant"
+                      : "Local search"
+                  }}</strong>
+                  <span>{{ serviceStatus(services.vector.status) }}</span>
+                </span>
+                <span
+                  class="integration-service"
+                  [class.needs-attention]="needsAttention(services.llm.status)"
+                  [title]="services.llm.message || ''"
+                >
+                  <strong>{{
+                    services.llm.enabled ? "LLM" : "Extractive answers"
+                  }}</strong>
+                  <span>{{ serviceStatus(services.llm.status) }}</span>
+                </span>
+              } @else {
+                <span class="helper-text">{{
+                  refreshing()
+                    ? "Checking connections…"
+                    : "Connection status unavailable."
+                }}</span>
+              }
+              <button
+                type="button"
+                class="button quiet small"
+                [disabled]="refreshing()"
+                (click)="refreshWorkspace()"
+              >
+                {{ refreshing() ? "Refreshing…" : "Refresh connections" }}
+              </button>
+            </div>
+            @if (integrationError()) {
+              <p class="integration-notice" role="status">
+                {{ integrationError() }}
+              </p>
+            } @else if (setupMessage()) {
+              <p class="integration-notice" role="status">
+                {{ setupMessage() }}
+              </p>
+            }
+          </section>
           @if (error()) {
             <div class="notice error" role="alert">{{ error() }}</div>
           }
@@ -79,21 +160,36 @@ type View = "impact" | "knowledge" | "history";
               />
             </section>
             <section [hidden]="view() !== 'knowledge'">
-              <app-knowledge [sources]="ws.sources" />
-            </section>
-            <section [hidden]="view() !== 'history'">
-              <app-history
-                [analyses]="history()"
-                (openAnalysis)="openAnalysis($event)"
-                (refresh)="loadHistory()"
+              <app-knowledge
+                [sources]="ws.sources"
+                [integrations]="integrations()"
               />
             </section>
-          } @else if (!error()) {
+          } @else if (view() !== "history") {
             <div class="panel empty-state">
-              <h2>Loading your workspace…</h2>
-              <p>Reading the source catalogue and dependency graph.</p>
+              <h2>
+                {{
+                  refreshing()
+                    ? "Loading your workspace…"
+                    : "The workspace is not ready yet."
+                }}
+              </h2>
+              <p>
+                {{
+                  refreshing()
+                    ? "Reading the source catalogue and dependency graph."
+                    : "Start the configured services and initialize the example data using the project setup guide, then refresh connections."
+                }}
+              </p>
             </div>
           }
+          <section [hidden]="view() !== 'history'">
+            <app-history
+              [analyses]="history()"
+              (openAnalysis)="openAnalysis($event)"
+              (refresh)="loadHistory()"
+            />
+          </section>
           <footer class="page-footer">
             <span>RegTrace · An open-source learning project</span
             ><span
@@ -109,6 +205,9 @@ type View = "impact" | "knowledge" | "history";
 export class AppComponent implements OnInit {
   private readonly api = inject(ApiService);
   readonly workspace = signal<Workspace | null>(null);
+  readonly integrations = signal<Integrations | null>(null);
+  readonly integrationError = signal("");
+  readonly refreshing = signal(false);
   readonly history = signal<Analysis[]>([]);
   readonly analysis = signal<Analysis | null>(null);
   readonly error = signal("");
@@ -122,12 +221,54 @@ export class AppComponent implements OnInit {
     return this.navigation.find((item) => item.id === this.view())?.label || "";
   }
   async ngOnInit(): Promise<void> {
-    try {
-      this.workspace.set(await this.api.workspace());
-      await this.loadHistory();
-    } catch (error) {
-      this.error.set(errorMessage(error));
+    await this.refreshWorkspace();
+  }
+  async refreshWorkspace(): Promise<void> {
+    if (this.refreshing()) return;
+    this.refreshing.set(true);
+    this.error.set("");
+    this.integrationError.set("");
+    // A disconnected graph must not hide the status panel or saved decisions.
+    const [services, workspace, history] = await Promise.allSettled([
+      this.api.integrations(),
+      this.api.workspace(),
+      this.api.analyses(),
+    ]);
+    if (services.status === "fulfilled") this.integrations.set(services.value);
+    else {
+      this.integrations.set(null);
+      this.integrationError.set(errorMessage(services.reason));
     }
+    if (workspace.status === "fulfilled") this.workspace.set(workspace.value);
+    else {
+      this.workspace.set(null);
+      this.error.set(errorMessage(workspace.reason));
+    }
+    if (history.status === "fulfilled") this.history.set(history.value);
+    else if (!this.error()) this.error.set(errorMessage(history.reason));
+    this.refreshing.set(false);
+  }
+  serviceStatus(status: IntegrationStatus): string {
+    return {
+      ready: "Ready",
+      unavailable: "Unavailable",
+      not_initialized: "Needs initialization",
+      configured: "Configured",
+      disabled: "Disabled",
+    }[status];
+  }
+  needsAttention(status: IntegrationStatus): boolean {
+    return status === "unavailable" || status === "not_initialized";
+  }
+  setupMessage(): string {
+    const services = this.integrations();
+    if (!services) return "";
+    return [services.graph, services.vector, services.llm]
+      .filter(
+        (service) => this.needsAttention(service.status) && service.message,
+      )
+      .map((service) => service.message)
+      .join(" ");
   }
   show(view: View): void {
     this.view.set(view);

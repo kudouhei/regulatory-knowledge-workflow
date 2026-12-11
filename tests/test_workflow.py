@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import regtrace.api as api_module
 from regtrace.api import create_app
+from regtrace.config import Settings
 from regtrace.graph import Graph
 
 
@@ -17,7 +18,7 @@ def db_path(tmp_path):
 
 @pytest.fixture
 def client(db_path):
-    with TestClient(create_app(db_path=db_path)) as api:
+    with TestClient(create_app(db_path=db_path, settings=Settings.offline())) as api:
         yield api
 
 
@@ -244,14 +245,14 @@ def test_simultaneous_reviewers_get_exactly_one_final_decision(client):
 
 
 def test_analysis_and_review_survive_application_restart(db_path):
-    with TestClient(create_app(db_path=db_path)) as first:
+    with TestClient(create_app(db_path=db_path, settings=Settings.offline())) as first:
         analysis = analyse(first)
         response = first.post(
             f"/api/analyses/{analysis['id']}/review", json=review_body(analysis)
         )
         assert response.status_code == 200
         expected = response.json()
-    with TestClient(create_app(db_path=db_path)) as second:
+    with TestClient(create_app(db_path=db_path, settings=Settings.offline())) as second:
         assert second.get(f"/api/analyses/{analysis['id']}").json() == expected
         assert analysis["id"] in {
             item["id"] for item in second.get("/api/analyses").json()
@@ -304,7 +305,7 @@ def test_api_is_usable_before_the_angular_frontend_is_built(db_path, tmp_path, m
     missing_frontend = tmp_path / "frontend-not-built"
     assert not missing_frontend.exists()
     monkeypatch.setattr(api_module, "STATIC", missing_frontend)
-    with TestClient(create_app(db_path=db_path)) as api:
+    with TestClient(create_app(db_path=db_path, settings=Settings.offline())) as api:
         root = api.get("/")
         assert root.status_code == 503
         assert "npm --prefix frontend run build" in root.text

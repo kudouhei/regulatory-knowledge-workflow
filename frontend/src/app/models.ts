@@ -101,12 +101,51 @@ export interface Citation {
   version: string;
 }
 export interface SearchResult {
-  mode: "extractive";
+  mode: "extractive" | "vector" | "rag";
   abstained: boolean;
   answer: string;
   citations: Citation[];
   related_node_ids: string[];
   message: string;
+  retrieval?: {
+    backend: string;
+    embedding_model?: string;
+    collection?: string;
+    top_k?: number;
+  };
+  generation?: {
+    enabled: boolean;
+    model?: string;
+    cited_passage_ids?: string[];
+  };
+}
+
+export type IntegrationStatus =
+  | "ready"
+  | "unavailable"
+  | "not_initialized"
+  | "configured"
+  | "disabled";
+
+export interface IntegrationService {
+  backend: string;
+  status: IntegrationStatus;
+  message?: string;
+}
+
+export interface Integrations {
+  mode: "standard" | "offline";
+  graph: IntegrationService & { backend: "neo4j" | "memory" };
+  vector: IntegrationService & {
+    backend: "qdrant" | "lexical";
+    embedding_model?: string;
+    collection?: string;
+  };
+  llm: IntegrationService & {
+    backend: "openai_compatible" | "disabled";
+    enabled: boolean;
+    model?: string;
+  };
 }
 
 export function kindLabel(kind: NodeKind): string {

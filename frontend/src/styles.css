@@ -1693,3 +1693,79 @@ app-history {
     vertical-align: top;
   }
 }
+
+/* Connection state stays available even when the graph has not been seeded. */
+.integration-panel {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 18px;
+  margin-bottom: 24px;
+}
+.integration-summary,
+.integration-services,
+.integration-service,
+.answer-models {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.integration-summary .eyebrow {
+  margin: 0;
+}
+.integration-mode {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.integration-services {
+  margin-top: 10px;
+}
+.integration-service {
+  background: #f0f7f5;
+  border: 1px solid #d5e7df;
+  border-radius: 6px;
+  padding: 5px 9px;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: #355f4c;
+}
+.integration-service strong {
+  font-weight: 650;
+}
+.integration-service.needs-attention {
+  background: #fff7e9;
+  border-color: #efdab8;
+  color: #805a22;
+}
+.integration-services > button {
+  margin-left: auto;
+}
+.integration-notice {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.6;
+  margin-top: 10px;
+}
+.search-configuration {
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin: -4px 0 16px;
+}
+.answer-models {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin-top: 14px;
+}
+.answer-card > p:not(.eyebrow):not(.helper-text) {
+  white-space: pre-wrap;
+}
+@media (max-width: 740px) {
+  .integration-panel {
+    padding: 13px;
+  }
+  .integration-services > button {
+    margin-left: 0;
+    width: 100%;
+  }
+}

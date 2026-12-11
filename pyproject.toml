@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "regtrace"
-version = "0.1.0"
+version = "0.2.0"
 description = "A small, explainable regulatory knowledge workflow with human review."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,10 +13,14 @@ dependencies = [
   "fastapi==0.141.1",
   "pydantic==2.13.4",
   "uvicorn==0.52.4",
+  "httpx==0.28.1",
+  "neo4j>=5.28,<7",
+  "qdrant-client>=1.15,<2",
+  "python-dotenv>=1.1,<2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.4,<9", "httpx==0.28.1"]
+dev = ["pytest>=7.4,<9"]
 
 [project.scripts]
 regtrace = "regtrace.__main__:main"

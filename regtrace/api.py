@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -11,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .graph import Graph
+from .config import Settings
 from .models import AnalysisRequest, ReviewRequest, SearchRequest
 from .retrieval import Retriever
 from .seed import load_seed
@@ -19,13 +21,39 @@ from .store import Conflict, Store
 STATIC = Path(__file__).parent / "static"
 
 
-def create_app(db_path: str | Path | None = None) -> FastAPI:
+def create_app(db_path: str | Path | None = None, settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
     nodes, edges, scenarios, sources, passages = load_seed()
-    app = FastAPI(title="RegTrace", version="0.1.0", redoc_url=None,
+    repository = None
+    ai = None
+    if settings.graph_backend == "neo4j":
+        from .neo4j_store import Neo4jGraphRepository
+        repository = Neo4jGraphRepository(settings)
+    if settings.search_backend == "qdrant":
+        from .ai import AIClient
+        from .vector_search import VectorRetriever
+        ai = AIClient(settings)
+        retriever = VectorRetriever(settings, sources, passages, ai)
+    else:
+        retriever = Retriever(sources, passages)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        if repository:
+            repository.close()
+        if settings.search_backend == "qdrant":
+            retriever.close()
+        if ai:
+            ai.close()
+
+    app = FastAPI(title="RegTrace", version="0.2.0", redoc_url=None, lifespan=lifespan,
                   description="Local learning prototype. Reviews accept an impact plan, not legal compliance.")
+    app.state.settings = settings
     app.state.graph = Graph(nodes, edges, scenarios)
+    app.state.graph_repository = repository
+    app.state.retriever = retriever
     app.state.store = Store(db_path or os.environ.get("REGTRACE_DB_PATH", ".data/regtrace.sqlite3"))
-    retriever = Retriever(sources, passages)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver", "[::1]"])
 
     @app.middleware("http")
@@ -53,13 +81,45 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         except KeyError:
             raise HTTPException(404, "Analysis not found.") from None
 
+    def current_graph() -> Graph:
+        if repository is None:
+            return app.state.graph
+        try:
+            return repository.load()
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/integrations")
+    def integrations():
+        graph_state = {"backend": settings.graph_backend, "status": "ready"}
+        vector_state = {"backend": settings.search_backend, "status": "ready"}
+        if repository:
+            try:
+                repository.load()
+            except RuntimeError as exc:
+                message = str(exc)
+                graph_state.update(status="not_initialized" if "not been initialized" in message else "unavailable", message=message)
+        if settings.search_backend == "qdrant":
+            vector_state.update(embedding_model=settings.embedding_model, collection=retriever.collection)
+            try:
+                retriever.verify()
+            except RuntimeError as exc:
+                message = str(exc)
+                vector_state.update(status="not_initialized" if "not been indexed" in message else "unavailable", message=message)
+        return {"mode": settings.mode, "graph": graph_state, "vector": vector_state,
+                "llm": {"backend": "openai_compatible" if settings.llm_enabled else "disabled",
+                        "enabled": settings.llm_enabled,
+                        "model": settings.llm_model if settings.llm_enabled else None,
+                        "status": "configured" if settings.llm_enabled else "disabled",
+                        "message": "Model availability is verified when a question is answered." if settings.llm_enabled else None}}
+
     @app.get("/api/health")
     def health():
         return {"status": "ok"}
 
     @app.get("/api/workspace")
     def workspace():
-        graph = app.state.graph
+        graph = current_graph()
         return {"name": "RegTrace", "description": "A fictional Luxembourg fund manager's regulatory knowledge workflow.",
                 "nodes": [node.model_dump() for node in graph.nodes.values()],
                 "edges": [edge.model_dump() for edge in graph.edges],
@@ -68,14 +128,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/search")
     def search(request: SearchRequest):
-        return retriever.search(request.question)
+        try:
+            return retriever.search(request.question)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     @app.post("/api/analyses", status_code=201)
     def analyse(request: AnalysisRequest):
-        if request.scenario_id not in app.state.graph.scenarios:
+        graph = current_graph()
+        if request.scenario_id not in graph.scenarios:
             raise HTTPException(404, "Scenario not found.")
         try:
-            plan = app.state.graph.analyse(request.scenario_id)
+            plan = graph.analyse(request.scenario_id)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return app.state.store.create(plan)
@@ -91,7 +155,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/analyses/{analysis_id}/review")
     def review(analysis_id: str, request: ReviewRequest):
         try:
-            return app.state.store.review(analysis_id, request, app.state.graph.revision)
+            return app.state.store.review(analysis_id, request, current_graph().revision)
         except KeyError:
             raise HTTPException(404, "Analysis not found.") from None
         except Conflict as exc:

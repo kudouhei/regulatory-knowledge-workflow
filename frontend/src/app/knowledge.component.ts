@@ -1,7 +1,7 @@
 import { Component, Input, inject, signal } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { ApiService, errorMessage } from "./api.service";
-import { SearchResult, Source, sourceURL } from "./models";
+import { Integrations, SearchResult, Source, sourceURL } from "./models";
 
 @Component({
   selector: "app-knowledge",
@@ -20,9 +20,11 @@ import { SearchResult, Source, sourceURL } from "./models";
     </div>
     <section class="panel search-panel" aria-label="Knowledge search">
       <div class="search-mode">
-        <span class="status-dot" aria-hidden="true"></span>Local source search ·
-        no LLM
+        <span class="status-dot" aria-hidden="true"></span>{{ searchMode() }}
       </div>
+      @if (configurationLabel()) {
+        <p class="search-configuration">{{ configurationLabel() }}</p>
+      }
       <form #searchForm="ngForm" (ngSubmit)="searchForm.valid && search()">
         <label for="question-input">What would you like to understand?</label>
         <div class="search-controls">
@@ -37,7 +39,7 @@ import { SearchResult, Source, sourceURL } from "./models";
             required
             autocomplete="off"
           /><button class="button primary" type="submit" [disabled]="busy()">
-            {{ busy() ? "Searching…" : "Search sources" }}
+            {{ busy() ? "Retrieving and answering…" : "Search sources" }}
           </button>
         </div>
       </form>
@@ -49,8 +51,8 @@ import { SearchResult, Source, sourceURL } from "./models";
         }
       </div>
       <p class="helper-text">
-        Results reproduce matched passages. A match does not establish legal
-        applicability.
+        Inspect the supporting passages below each answer. AI-generated text
+        requires human judgment and does not approve a compliance decision.
       </p>
     </section>
     @if (error()) {
@@ -62,21 +64,44 @@ import { SearchResult, Source, sourceURL } from "./models";
           <p class="eyebrow">
             {{
               answer.abstained
-                ? "NO SUPPORTED PASSAGE"
-                : "EXTRACTIVE SOURCE RESULT"
+                ? "NO SUPPORTED ANSWER"
+                : answer.mode === "rag"
+                  ? "AI ANSWER WITH SOURCE REFERENCES"
+                  : "RETRIEVED SOURCE RESULT"
             }}
           </p>
           <h2>
             {{
               answer.abstained
-                ? "The current sources cannot support an answer."
-                : "What the matched sources say"
+                ? "The available sources cannot support this answer."
+                : answer.mode === "rag"
+                  ? "A sourced draft answer"
+                  : "What the matched sources say"
             }}
           </h2>
           <p>{{ answer.answer }}</p>
+          @if (answer.generation?.model || answer.retrieval?.embedding_model) {
+            <div class="answer-models">
+              @if (answer.generation?.enabled) {
+                <span>Answer model: {{ answer.generation?.model }}</span>
+              }
+              @if (answer.retrieval?.embedding_model) {
+                <span>Embedding: {{ answer.retrieval?.embedding_model }}</span>
+              }
+              @if (answer.generation?.cited_passage_ids?.length) {
+                <span
+                  >Cited passages:
+                  {{ answer.generation?.cited_passage_ids?.join(", ") }}</span
+                >
+              }
+            </div>
+          }
           <p class="helper-text">{{ answer.message }}</p>
         </div>
         <div class="citation-list">
+          @if (answer.citations.length) {
+            <h2>Retrieved passages</h2>
+          }
           @for (citation of answer.citations; track citation.id) {
             <article class="citation-card">
               <div class="citation-topline">
@@ -84,6 +109,13 @@ import { SearchResult, Source, sourceURL } from "./models";
                 <span class="badge">{{
                   citation.source_kind.replaceAll("_", " ")
                 }}</span>
+                @if (answer.mode === "rag") {
+                  <span class="badge">{{
+                    answer.generation?.cited_passage_ids?.includes(citation.id)
+                      ? "Used in answer"
+                      : "Retrieved context"
+                  }}</span>
+                }
               </div>
               <blockquote>{{ citation.text }}</blockquote>
               <div class="citation-footer">
@@ -145,6 +177,7 @@ import { SearchResult, Source, sourceURL } from "./models";
 })
 export class KnowledgeComponent {
   @Input({ required: true }) sources: Source[] = [];
+  @Input() integrations: Integrations | null = null;
   private readonly api = inject(ApiService);
   readonly sourceURL = sourceURL;
   readonly busy = signal(false);
@@ -162,6 +195,28 @@ export class KnowledgeComponent {
       question: "What does the CSSF AI review cover?",
     },
   ];
+  searchMode(): string {
+    if (!this.integrations)
+      return "Knowledge search · connection status unavailable";
+    const vector = this.integrations.vector.backend === "qdrant";
+    if (vector && this.integrations.llm.enabled)
+      return "Semantic source retrieval + LLM answer";
+    if (vector) return "Semantic source retrieval · extractive answer";
+    return "Local source search · extractive answer";
+  }
+  configurationLabel(): string {
+    if (!this.integrations) return "";
+    return [
+      this.integrations.vector.embedding_model
+        ? `Embedding: ${this.integrations.vector.embedding_model}`
+        : "",
+      this.integrations.llm.enabled && this.integrations.llm.model
+        ? `Answer model: ${this.integrations.llm.model}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   async search(): Promise<void> {
     if (this.busy() || this.question.trim().length < 3) return;
     this.busy.set(true);
