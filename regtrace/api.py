@@ -4,19 +4,22 @@ import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from .graph import Graph
 from .config import Settings
+from .document_store import DocumentStore
+from .knowledge import KnowledgeService
 from .models import AnalysisRequest, ReviewRequest, SearchRequest
-from .retrieval import Retriever
 from .seed import load_seed
 from .store import Conflict, Store
+from .upload_limits import UploadSizeLimitMiddleware
 
 STATIC = Path(__file__).parent / "static"
 
@@ -24,40 +27,42 @@ STATIC = Path(__file__).parent / "static"
 def create_app(db_path: str | Path | None = None, settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     nodes, edges, scenarios, sources, passages = load_seed()
+    review_store = Store(db_path or os.environ.get("REGTRACE_DB_PATH", ".data/regtrace.sqlite3"))
+    documents = DocumentStore(review_store.path, settings.workspace_id)
+    knowledge = KnowledgeService(settings, documents, sources, passages)
     repository = None
-    ai = None
     if settings.graph_backend == "neo4j":
         from .neo4j_store import Neo4jGraphRepository
         repository = Neo4jGraphRepository(settings)
-    if settings.search_backend == "qdrant":
-        from .ai import AIClient
-        from .vector_search import VectorRetriever
-        ai = AIClient(settings)
-        retriever = VectorRetriever(settings, sources, passages, ai)
-    else:
-        retriever = Retriever(sources, passages)
 
     @asynccontextmanager
     async def lifespan(app):
         yield
         if repository:
             repository.close()
-        if settings.search_backend == "qdrant":
-            retriever.close()
-        if ai:
-            ai.close()
+        knowledge.close()
 
-    app = FastAPI(title="RegTrace", version="0.2.0", redoc_url=None, lifespan=lifespan,
+    app = FastAPI(title="RegTrace", version="0.3.0", redoc_url=None, lifespan=lifespan,
                   description="Local learning prototype. Reviews accept an impact plan, not legal compliance.")
     app.state.settings = settings
     app.state.graph = Graph(nodes, edges, scenarios)
     app.state.graph_repository = repository
-    app.state.retriever = retriever
-    app.state.store = Store(db_path or os.environ.get("REGTRACE_DB_PATH", ".data/regtrace.sqlite3"))
+    app.state.retriever = knowledge
+    app.state.knowledge = knowledge
+    app.state.documents = documents
+    app.state.store = review_store
+    app.add_middleware(UploadSizeLimitMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver", "[::1]"])
 
     @app.middleware("http")
     async def local_boundary(request: Request, call_next):
+        if request.method == "POST" and request.url.path == "/api/documents":
+            try:
+                declared_size = int(request.headers.get("content-length", "0"))
+            except ValueError:
+                return JSONResponse({"detail": "Invalid upload size."}, status_code=400)
+            if declared_size > 11 * 1024 * 1024:
+                return JSONResponse({"detail": "Upload a PDF or DOCX file no larger than 10 MiB."}, status_code=413)
         # Same-origin browser writes only. CLI/test clients can omit Origin.
         origin = request.headers.get("origin")
         if request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
@@ -100,9 +105,9 @@ def create_app(db_path: str | Path | None = None, settings: Settings | None = No
                 message = str(exc)
                 graph_state.update(status="not_initialized" if "not been initialized" in message else "unavailable", message=message)
         if settings.search_backend == "qdrant":
-            vector_state.update(embedding_model=settings.embedding_model, collection=retriever.collection)
+            vector_state.update(embedding_model=settings.embedding_model, collection=knowledge.collection)
             try:
-                retriever.verify()
+                knowledge.verify()
             except RuntimeError as exc:
                 message = str(exc)
                 vector_state.update(status="not_initialized" if "not been indexed" in message else "unavailable", message=message)
@@ -124,14 +129,65 @@ def create_app(db_path: str | Path | None = None, settings: Settings | None = No
                 "nodes": [node.model_dump() for node in graph.nodes.values()],
                 "edges": [edge.model_dump() for edge in graph.edges],
                 "scenarios": [scenario.model_dump() for scenario in graph.scenarios.values()],
-                "sources": [source.model_dump() for source in sources], "revision": graph.revision}
+                "sources": [source.model_dump() for source in knowledge.source_list()], "revision": graph.revision}
+
+    @app.get("/api/sources")
+    def list_sources():
+        # Document ingestion and knowledge search remain available even while
+        # the independent Neo4j dependency graph is temporarily unavailable.
+        return [source.model_dump() for source in knowledge.source_list()]
 
     @app.post("/api/search")
     def search(request: SearchRequest):
         try:
-            return retriever.search(request.question)
+            return knowledge.search(request.question)
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/documents")
+    def list_documents():
+        return {"documents": documents.list(), "indexing": knowledge.index_state()}
+
+    @app.post("/api/documents", status_code=201)
+    async def upload_document(file: UploadFile = File(...)):
+        from .documents import DocumentParseError, parse_document
+        try:
+            content = await file.read(10 * 1024 * 1024 + 1)
+            if len(content) > 10 * 1024 * 1024:
+                raise HTTPException(413, "Upload a PDF or DOCX file no larger than 10 MiB.")
+            parsed = await run_in_threadpool(parse_document, file.filename or "", content)
+            return await run_in_threadpool(knowledge.add, parsed, content)
+        except (DocumentParseError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        finally:
+            await file.close()
+
+    @app.post("/api/documents/reindex")
+    def reindex_documents():
+        return knowledge.reindex()
+
+    @app.get("/api/documents/{document_id}")
+    def document_detail(document_id: str):
+        try:
+            return documents.detail(document_id)
+        except KeyError:
+            raise HTTPException(404, "Document not found.") from None
+
+    @app.get("/api/documents/{document_id}/file")
+    def original_document(document_id: str):
+        try:
+            row = documents.get(document_id)
+        except KeyError:
+            raise HTTPException(404, "Document not found.") from None
+        return Response(row["original"], media_type=row["media_type"],
+                        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(row["filename"], safe="")})
+
+    @app.delete("/api/documents/{document_id}")
+    def remove_document(document_id: str):
+        try:
+            return knowledge.remove(document_id)
+        except KeyError:
+            raise HTTPException(404, "Document not found.") from None
 
     @app.post("/api/analyses", status_code=201)
     def analyse(request: AnalysisRequest):

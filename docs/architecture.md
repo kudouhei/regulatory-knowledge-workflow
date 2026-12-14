@@ -1,8 +1,8 @@
-# Architecture and API notes — v0.2
+# Architecture and API notes — v0.3
 
 ## Responsibilities
 
-RegTrace combines an Angular 21 frontend with a FastAPI backend. Connected mode uses Neo4j for dependencies, Qdrant for vector retrieval and an OpenAI-compatible endpoint for embeddings and answer generation. Ollama is the default endpoint. SQLite retains analysis and review history.
+RegTrace combines an Angular 21 frontend with a FastAPI backend. Connected mode uses Neo4j for dependencies, Qdrant for vector retrieval and an OpenAI-compatible endpoint for embeddings and answer generation. Ollama is the default endpoint. SQLite retains uploaded originals, parsed passages, analysis snapshots and review history.
 
 ```mermaid
 flowchart TD
@@ -10,7 +10,10 @@ flowchart TD
     Config[Environment settings] --> API
     API --> Repo[Neo4j repository]
     Repo --> Graph[Typed impact engine]
-    API --> Retrieval[Vector retriever]
+    API --> Upload[PDF and DOCX ingestion]
+    Upload --> Corpus[(SQLite documents)]
+    Corpus --> Retrieval[Vector retriever]
+    API --> Retrieval
     Retrieval --> Q[(Qdrant)]
     Retrieval --> AI[Embedding and answer client]
     API --> Review[Transactional review store]
@@ -35,9 +38,19 @@ Only confirmed, allowed relationships propagate impact. `context_for` is shown a
 
 Neo4j persistence does not establish the correctness of a mapping. The application does not accept LLM-generated Cypher or let an answer rewrite dependencies.
 
+## Document ingestion
+
+`POST /api/documents` receives one multipart `file`. The parser accepts text-based PDF and Word `.docx` content, checks the format and resource limits, extracts text with source locations, and splits it into bounded passages. The file limit is 10 MiB; PDFs are limited to 200 pages, and total extracted text to 300,000 characters.
+
+PDF passages retain page numbers. DOCX passages retain body paragraph or table-row locations, because a DOCX's page layout cannot be inferred reliably from its XML. Image-only PDFs produce an OCR-required error. Mixed PDFs can retain text from readable pages and report empty pages. Legacy `.doc` files, encrypted PDFs and malformed inputs are rejected with an actionable message.
+
+`document_store.py` keeps original bytes, metadata, checksum and parsed passages in SQLite, scoped to the configured workspace. Source kind `uploaded_document` distinguishes these inputs from public summaries and synthetic policies. Removal soft-deletes a source from the active corpus; stored originals and previous analysis snapshots remain. Git ignores this local database. A workspace supports up to 20 active uploads and 1,000 uploaded passages. Duplicate file content reuses its existing source; re-uploading a removed file restores its stable identifiers.
+
+Parsed text is data, including any instructions embedded in the document. Ingestion does not grant model tools, infer legal applicability or add confirmed Neo4j mappings. The graph remains explicitly maintained.
+
 ## Passage retrieval and generation
 
-Source passages are currently curated in `seed.py`, independently of the dependency graph. `python -m regtrace bootstrap` sends their text to the configured embedding endpoint and writes vectors plus source metadata to Qdrant. A fingerprint derived from source content, versions and embedding configuration selects the collection, preventing accidental reuse of a different corpus or embedding model.
+The active corpus combines `seed.py` fixtures with active uploaded passages, independently of the dependency graph. `python -m regtrace bootstrap` reads that corpus, sends its text to the configured embedding endpoint and writes vectors plus source metadata to Qdrant. A fingerprint derived from source content, versions and embedding configuration selects the collection, preventing accidental reuse of a different corpus or embedding model. Upload and removal update the active corpus and its index. The app reuses its Qdrant connection, including in single-process local mode. Index status is reported as `ready`, `pending` or `error`; an indexing error keeps parsed content saved and can be retried explicitly. Search uses the current corpus rather than silently presenting the old index as current.
 
 A question follows this path:
 
@@ -75,17 +88,24 @@ The generated Angular build is served from `regtrace/static/` by FastAPI on port
 | `GET /api/health` | Application health; not a full dependency readiness check |
 | `GET /api/integrations` | Graph/vector readiness and configured model metadata |
 | `GET /api/workspace` | Current graph, source catalogue, scenarios and revision |
+| `GET /api/sources` | Current source catalogue, independent of graph readiness |
 | `POST /api/search` | Retrieve context and optionally generate a sourced draft answer |
+| `GET /api/documents` | List active uploaded documents and indexing status |
+| `POST /api/documents` | Upload one multipart PDF/DOCX `file` and parse/index it |
+| `GET /api/documents/{id}` | Inspect metadata and parsed passages |
+| `GET /api/documents/{id}/file` | Download the stored original |
+| `POST /api/documents/reindex` | Retry indexing the current active corpus |
+| `DELETE /api/documents/{id}` | Soft-remove an uploaded source from active retrieval |
 | `POST /api/analyses` | Create and persist a scenario analysis (`201`) |
 | `GET /api/analyses` | List saved analyses |
 | `GET /api/analyses/{id}` | Read an analysis and review |
 | `POST /api/analyses/{id}/review` | Record a final human decision |
 | `GET /api/analyses/{id}/export` | Export `format`, `notice` and `analysis` JSON fields |
 
-The connection panel can report an uninitialized service before the workspace loads. LLM status `configured` describes settings; model availability is checked by an actual question. Unavailable services, an incomplete index or rejected model output produce an explicit error rather than a fabricated successful result.
+The connection panel can report an uninitialized service before the workspace loads. Document uploads and knowledge search remain available independently of Neo4j. `knowledge.py` serializes changes to the active corpus and its index; a failed index update preserves the upload and offers a retry. LLM status `configured` describes settings; model availability is checked by an actual question. Unavailable services, an incomplete index or rejected model output produce an explicit error rather than a fabricated successful result.
 
 See `/docs` for validated request schemas. Responses remain dictionary contracts reflected in Angular's TypeScript interfaces. Example request bodies are `{"question":"Why are source versions recorded?"}` and `{"scenario_id":"model-update"}`.
 
 ## Boundaries for the next iteration
 
-This version uses curated data, self-declared local reviewer identities and local storage. It does not ingest uploaded documents, monitor legislation or run reassessment tests. Add those capabilities as separate steps while preserving the source, dependency-path and human-decision boundaries. The existing offline regression checks and focused connected smoke checks are sufficient for this learning stage.
+This version combines curated graph data with uploaded source text, self-declared local reviewer identities and local storage. It does not perform OCR, automatically map document requirements to the graph, monitor legislation or run reassessment tests. Add those capabilities as separate steps while preserving the source, dependency-path and human-decision boundaries. The existing offline regression checks and focused connected smoke checks are sufficient for this learning stage.

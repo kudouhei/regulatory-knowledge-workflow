@@ -1,6 +1,12 @@
 import { Component, OnInit, inject, signal } from "@angular/core";
 import { ApiService, errorMessage } from "./api.service";
-import { Analysis, Integrations, IntegrationStatus, Workspace } from "./models";
+import {
+  Analysis,
+  Integrations,
+  IntegrationStatus,
+  Source,
+  Workspace,
+} from "./models";
 import { ImpactComponent } from "./impact.component";
 import { KnowledgeComponent } from "./knowledge.component";
 import { HistoryComponent } from "./history.component";
@@ -53,9 +59,11 @@ type View = "impact" | "knowledge" | "history";
           <span class="status-dot" aria-hidden="true"></span>Local demo<span>{{
             workspace()
               ? "Connected"
-              : refreshing()
-                ? "Connecting"
-                : "Not ready"
+              : sourcesLoaded()
+                ? "Sources ready"
+                : refreshing()
+                  ? "Connecting"
+                  : "Not ready"
           }}</span>
         </div>
       </aside>
@@ -67,7 +75,7 @@ type View = "impact" | "knowledge" | "history";
             ><span>{{ viewLabel() }}</span>
           </div>
           <span class="environment-tag"
-            >ANGULAR · LEARNING EDITION <span>v0.2</span></span
+            >ANGULAR · LEARNING EDITION <span>v0.3</span></span
           >
         </header>
         <main id="main" tabindex="-1">
@@ -151,38 +159,45 @@ type View = "impact" | "knowledge" | "history";
           @if (error()) {
             <div class="notice error" role="alert">{{ error() }}</div>
           }
-          @if (workspace(); as ws) {
-            <section [hidden]="view() !== 'impact'">
+          <section [hidden]="view() !== 'impact'">
+            @if (graphError()) {
+              <div class="notice error" role="alert">{{ graphError() }}</div>
+            }
+            @if (workspace(); as ws) {
               <app-impact
                 [workspace]="ws"
                 [analysis]="analysis()"
                 (analysisChange)="analysisChanged($event)"
               />
-            </section>
-            <section [hidden]="view() !== 'knowledge'">
-              <app-knowledge
-                [sources]="ws.sources"
-                [integrations]="integrations()"
-              />
-            </section>
-          } @else if (view() !== "history") {
-            <div class="panel empty-state">
-              <h2>
-                {{
-                  refreshing()
-                    ? "Loading your workspace…"
-                    : "The workspace is not ready yet."
-                }}
-              </h2>
-              <p>
-                {{
-                  refreshing()
-                    ? "Reading the source catalogue and dependency graph."
-                    : "Start the configured services and initialize the example data using the project setup guide, then refresh connections."
-                }}
-              </p>
-            </div>
-          }
+            } @else {
+              <div class="panel empty-state">
+                <h2>
+                  {{
+                    refreshing()
+                      ? "Loading the dependency graph…"
+                      : "The dependency graph is not ready yet."
+                  }}
+                </h2>
+                <p>
+                  {{
+                    refreshing()
+                      ? "Reading the configured graph service."
+                      : "Start the configured graph service and initialize its example data, then refresh connections. Knowledge search and document uploads remain available separately."
+                  }}
+                </p>
+              </div>
+            }
+          </section>
+          <section [hidden]="view() !== 'knowledge'">
+            @if (sourcesError()) {
+              <div class="notice error" role="alert">{{ sourcesError() }}</div>
+            }
+            <app-knowledge
+              [sources]="sources()"
+              [integrations]="integrations()"
+              (libraryChanged)="documentsChanged()"
+            />
+          </section>
           <section [hidden]="view() !== 'history'">
             <app-history
               [analyses]="history()"
@@ -205,6 +220,10 @@ type View = "impact" | "knowledge" | "history";
 export class AppComponent implements OnInit {
   private readonly api = inject(ApiService);
   readonly workspace = signal<Workspace | null>(null);
+  readonly sources = signal<Source[]>([]);
+  readonly sourcesLoaded = signal(false);
+  readonly sourcesError = signal("");
+  readonly graphError = signal("");
   readonly integrations = signal<Integrations | null>(null);
   readonly integrationError = signal("");
   readonly refreshing = signal(false);
@@ -227,11 +246,14 @@ export class AppComponent implements OnInit {
     if (this.refreshing()) return;
     this.refreshing.set(true);
     this.error.set("");
+    this.graphError.set("");
+    this.sourcesError.set("");
     this.integrationError.set("");
-    // A disconnected graph must not hide the status panel or saved decisions.
-    const [services, workspace, history] = await Promise.allSettled([
+    // Sources and uploads have their own API boundary, independent of Neo4j.
+    const [services, workspace, , history] = await Promise.allSettled([
       this.api.integrations(),
       this.api.workspace(),
+      this.refreshSources(),
       this.api.analyses(),
     ]);
     if (services.status === "fulfilled") this.integrations.set(services.value);
@@ -242,11 +264,28 @@ export class AppComponent implements OnInit {
     if (workspace.status === "fulfilled") this.workspace.set(workspace.value);
     else {
       this.workspace.set(null);
-      this.error.set(errorMessage(workspace.reason));
+      this.graphError.set(errorMessage(workspace.reason));
     }
     if (history.status === "fulfilled") this.history.set(history.value);
     else if (!this.error()) this.error.set(errorMessage(history.reason));
     this.refreshing.set(false);
+  }
+  async refreshSources(): Promise<void> {
+    // Apply source results immediately, even while the graph connection is slow.
+    try {
+      this.sources.set(await this.api.sources());
+      this.sourcesLoaded.set(true);
+      this.sourcesError.set("");
+    } catch (error) {
+      this.sources.set([]);
+      this.sourcesLoaded.set(false);
+      this.sourcesError.set(errorMessage(error));
+    }
+  }
+  async documentsChanged(): Promise<void> {
+    // Uploads can finish while the initial graph check is still pending.
+    await this.refreshSources();
+    void this.refreshWorkspace();
   }
   serviceStatus(status: IntegrationStatus): string {
     return {

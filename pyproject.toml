@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "regtrace"
-version = "0.2.0"
+version = "0.3.0"
 description = "A small, explainable regulatory knowledge workflow with human review."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,6 +17,9 @@ dependencies = [
   "neo4j>=5.28,<7",
   "qdrant-client>=1.15,<2",
   "python-dotenv>=1.1,<2",
+  "pypdf>=7.3.1,<8",
+  "python-docx>=1.2,<2",
+  "python-multipart>=0.0.20,<1",
 ]
 
 [project.optional-dependencies]

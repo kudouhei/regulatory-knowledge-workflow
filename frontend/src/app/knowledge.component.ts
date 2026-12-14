@@ -1,23 +1,32 @@
-import { Component, Input, inject, signal } from "@angular/core";
+import {
+  Component,
+  EventEmitter,
+  Input,
+  Output,
+  inject,
+  signal,
+} from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { ApiService, errorMessage } from "./api.service";
 import { Integrations, SearchResult, Source, sourceURL } from "./models";
+import { DocumentLibraryComponent } from "./document-library.component";
 
 @Component({
   selector: "app-knowledge",
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, DocumentLibraryComponent],
   template: `
     <div class="page-heading">
       <div>
         <p class="eyebrow">BEGIN WITH THE SOURCE</p>
         <h1>Find the basis for an answer.</h1>
         <p class="page-description">
-          Search a small, curated set of public summaries and illustrative
-          internal policies.
+          Ask questions using public summaries, sample policies and your
+          uploaded documents.
         </p>
       </div>
     </div>
+    <app-document-library (libraryChanged)="documentsChanged()" />
     <section class="panel search-panel" aria-label="Knowledge search">
       <div class="search-mode">
         <span class="status-dot" aria-hidden="true"></span>{{ searchMode() }}
@@ -157,11 +166,13 @@ import { Integrations, SearchResult, Source, sourceURL } from "./models";
               <span
                 class="badge"
                 [class.source]="source.kind === 'official_context'"
-                [class.internal]="source.kind !== 'official_context'"
+                [class.internal]="source.kind === 'synthetic_internal_policy'"
                 >{{
                   source.kind === "official_context"
                     ? "Public source summary"
-                    : "Illustrative internal policy"
+                    : source.kind === "uploaded_document"
+                      ? "Uploaded document"
+                      : "Illustrative internal policy"
                 }}</span
               >
             </div>
@@ -178,6 +189,7 @@ import { Integrations, SearchResult, Source, sourceURL } from "./models";
 export class KnowledgeComponent {
   @Input({ required: true }) sources: Source[] = [];
   @Input() integrations: Integrations | null = null;
+  @Output() libraryChanged = new EventEmitter<void>();
   private readonly api = inject(ApiService);
   readonly sourceURL = sourceURL;
   readonly busy = signal(false);
@@ -195,6 +207,11 @@ export class KnowledgeComponent {
       question: "What does the CSSF AI review cover?",
     },
   ];
+  documentsChanged(): void {
+    // An answer based on a removed document should not remain as the current result.
+    this.result.set(null);
+    this.libraryChanged.emit();
+  }
   searchMode(): string {
     if (!this.integrations)
       return "Knowledge search · connection status unavailable";

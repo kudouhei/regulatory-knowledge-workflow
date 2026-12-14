@@ -2,12 +2,13 @@
 
 **A regulatory knowledge workflow with Neo4j, vector retrieval, sourced LLM answers and human review.**
 
-RegTrace is an open-source learning prototype for a fictional Luxembourg fund manager. Version 0.2 keeps the original explainable impact workflow and adds real Neo4j, Qdrant and OpenAI-compatible model connections. The default model service is local Ollama.
+RegTrace is an open-source learning prototype for a fictional Luxembourg fund manager. Version 0.3 adds PDF and Word document ingestion to the explainable impact workflow, with real Neo4j, Qdrant and OpenAI-compatible model connections. The default model service is local Ollama.
 
 ![RegTrace Angular workspace](docs/screenshots/workspace.jpg)
 
 ## Current functions
 
+- Upload text-based PDFs and Word `.docx` files, preview parsed passages and search their contents.
 - Ask questions using semantic passage retrieval and an LLM draft answer with source references.
 - Inspect retrieved passages, their origin and version, and which passage IDs the answer actually cites.
 - Inspect service status for Neo4j, Qdrant and the configured answer model.
@@ -80,10 +81,23 @@ Offline mode uses the curated in-memory graph, BM25-style passage retrieval and 
 
 Run `python -m regtrace serve` in one terminal and `npm --prefix frontend start` in another. Open [http://localhost:4200](http://localhost:4200); Angular proxies API requests to the backend on port 8000. Components and the typed `HttpClient` service live in `frontend/src/app/`.
 
+## Upload documents
+
+In **Knowledge search**, choose a `.pdf` or `.docx` file and upload it. The document library shows its extraction summary, warnings and indexing status. Preview the parsed passages, then ask a question about their contents. Citations retain the filename, source version and PDF page or Word paragraph/table location.
+
+- Limits: 10 MiB per file, 200 PDF pages and 300,000 extracted characters; up to 20 active uploads and 1,000 uploaded passages per workspace.
+- PDFs need a readable text layer. Image-only scans require OCR before upload; mixed PDFs report pages without extractable text.
+- Word input supports `.docx` body paragraphs and tables. Convert legacy `.doc` files to `.docx` first. Word locations use paragraphs and tables, rather than inferred page numbers.
+- Uploads enter the active retrieval corpus. They do not automatically create requirements, dependency links or legal classifications in Neo4j.
+
+Offline mode makes parsed text available to local search. Connected mode indexes it through the configured embedding service and Qdrant. If indexing fails, the parsed document remains saved and the UI reports the error; use **Retry indexing** after restoring the service. Extracted text is sent to the configured model endpoints for indexing and answers; the default Ollama endpoints are local.
+
+Original files and parsed passages are stored in the workspace's SQLite database. You can download the stored original. Removing a document excludes it from active retrieval; it is a soft removal, not physical erasure of the stored bytes. Runtime data is ignored by Git, so a separate cloud checkout does not inherit local uploads.
+
 ## Follow one complete workflow
 
-1. Check the connection panel, then ask a question about citations or human review.
-2. Compare the draft answer with the retrieved passages. Retrieved context and actually cited passages are distinguished.
+1. Check the connection panel and upload a small PDF or `.docx`, or use the built-in sources.
+2. Preview the extracted text and confirm the index is ready; ask a question and compare the answer with its cited passages.
 3. Select a simulated change. The policy scenario changes only §2 and §3, preserving the independent §4 access branch.
 4. Inspect the affected controls, evidence and system, following each explanation path.
 5. Record a named approval or rejection of the proposed plan.
@@ -104,7 +118,7 @@ flowchart LR
     R --> S[(SQLite history)]
 ```
 
-Neo4j is the canonical dependency store in connected mode. The backend reloads it for workspace views, analyses and reviews. Source passages remain a small curated fixture in `seed.py`; Qdrant stores their embeddings and metadata. Analyses retain graph/scenario snapshots and a revision, and reviews reject stale or duplicate final decisions.
+Neo4j is the canonical dependency store in connected mode. The backend reloads it for workspace views, analyses and reviews. The active source corpus combines the five built-in passages in `seed.py` with parsed passages from active uploads; Qdrant stores their embeddings and metadata. Uploading or removing a document updates retrieval without changing the curated dependency graph. Analyses retain graph/scenario snapshots and a revision, and reviews reject stale or duplicate final decisions.
 
 ## Read and verify
 
@@ -116,6 +130,9 @@ Start with the [Chinese learning guide](docs/learning-guide.zh-CN.md), then the 
 | `regtrace/seed.py`, `models.py` | Example data and typed contracts |
 | `regtrace/neo4j_store.py` | Initialize and read the canonical graph |
 | `regtrace/graph.py` | Validate dependencies and explain impact paths |
+| `regtrace/documents.py` | PDF/DOCX extraction and passage chunking |
+| `regtrace/document_store.py` | Uploaded originals, metadata and active source corpus |
+| `regtrace/knowledge.py` | Keep the active corpus and its retrieval index consistent |
 | `regtrace/ai.py` | Embedding and answer-model HTTP boundary |
 | `regtrace/vector_search.py` | Fingerprinted Qdrant indexing and retrieval |
 | `regtrace/retrieval.py` | Offline retrieval baseline |
@@ -128,4 +145,4 @@ Run `python -m pytest` for the existing backend regression checks and `npm --pre
 
 The organisation, internal policies, controls and evidence records are synthetic. Public-source entries are short authored summaries with links, including the [CSSF/BCL AI thematic review](https://www.cssf.lu/en/2025/05/second-thematic-review-on-the-use-of-artificial-intelligence-in-the-luxembourg-financial-sector/). That report provides context, not a binding rule catalogue. The fixture snapshot is **11 December 2026**.
 
-There is no document-upload pipeline or live legislation monitoring yet. The local reviewer name is self-declared; authentication and enterprise authorization are future work. Technical evaluation runners and automatic evidence refresh are also outside this version. MIT license: see [LICENSE](LICENSE). Linked third-party materials retain their own rights and terms.
+PDF/DOCX extraction is text-based; OCR and live legislation monitoring are outside this version. The local reviewer name is self-declared; authentication and enterprise authorization are future work. Technical evaluation runners and automatic evidence refresh are also outside this version. MIT license: see [LICENSE](LICENSE). Linked third-party materials retain their own rights and terms.

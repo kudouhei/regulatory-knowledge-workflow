@@ -4,8 +4,13 @@ import { firstValueFrom } from "rxjs";
 import {
   Analysis,
   Decision,
+  DocumentDetail,
+  DocumentIndexing,
+  DocumentLibrary,
+  DocumentUpload,
   Integrations,
   SearchResult,
+  Source,
   Workspace,
 } from "./models";
 
@@ -15,6 +20,9 @@ export class ApiService {
   private readonly http = inject(HttpClient);
   workspace(): Promise<Workspace> {
     return firstValueFrom(this.http.get<Workspace>("/api/workspace"));
+  }
+  sources(): Promise<Source[]> {
+    return firstValueFrom(this.http.get<Source[]>("/api/sources"));
   }
   integrations(): Promise<Integrations> {
     return firstValueFrom(this.http.get<Integrations>("/api/integrations"));
@@ -36,6 +44,39 @@ export class ApiService {
     return firstValueFrom(
       this.http.post<SearchResult>("/api/search", { question }),
     );
+  }
+  documents(): Promise<DocumentLibrary> {
+    return firstValueFrom(this.http.get<DocumentLibrary>("/api/documents"));
+  }
+  document(id: string): Promise<DocumentDetail> {
+    return firstValueFrom(
+      this.http.get<DocumentDetail>(`/api/documents/${encodeURIComponent(id)}`),
+    );
+  }
+  uploadDocument(file: File): Promise<DocumentUpload> {
+    const body = new FormData();
+    body.append("file", file);
+    // Let the browser provide the multipart boundary and Content-Type.
+    return firstValueFrom(
+      this.http.post<DocumentUpload>("/api/documents", body),
+    );
+  }
+  reindexDocuments(): Promise<DocumentIndexing> {
+    return firstValueFrom(
+      this.http.post<DocumentIndexing>("/api/documents/reindex", {}),
+    );
+  }
+  removeDocument(
+    id: string,
+  ): Promise<{ deleted_id: string; indexing: DocumentIndexing }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted_id: string; indexing: DocumentIndexing }>(
+        `/api/documents/${encodeURIComponent(id)}`,
+      ),
+    );
+  }
+  documentFileURL(id: string): string {
+    return `/api/documents/${encodeURIComponent(id)}/file`;
   }
   review(
     id: string,

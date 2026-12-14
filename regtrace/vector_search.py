@@ -16,7 +16,7 @@ from .models import Passage, Source
 
 
 class VectorRetriever:
-    def __init__(self, settings, sources: list[Source], passages: list[Passage], ai: AIClient):
+    def __init__(self, settings, sources: list[Source], passages: list[Passage], ai: AIClient, client=None):
         self.settings = settings
         self.sources = {source.id: source for source in sources}
         self.passages = {passage.id: passage for passage in passages}
@@ -37,7 +37,11 @@ class VectorRetriever:
         self.fingerprint = hashlib.sha256(json.dumps(corpus, sort_keys=True).encode()).hexdigest()
         self.collection = f"{settings.qdrant_collection}-{self.fingerprint[:16]}"
         local_path = getattr(settings, "qdrant_local_path", None)
-        if local_path:
+        if client is not None:
+            # A corpus update reuses the same connection, especially important
+            # for local Qdrant's single-process directory lock.
+            self.client = client
+        elif local_path:
             # Official persistent local mode, useful before a Qdrant server is
             # available. One process owns the directory at a time.
             self.client = QdrantClient(path=local_path)
@@ -96,7 +100,9 @@ class VectorRetriever:
 
         passages = sorted(self.passages.values(), key=lambda passage: passage.id)
         texts = [f"{self.sources[p.source_id].title}\n{p.section}\n{p.text}" for p in passages]
-        vectors = self.ai.embed(texts)
+        vectors = []
+        for start in range(0, len(texts), 64):
+            vectors.extend(self.ai.embed(texts[start:start + 64]))
         dimension = len(vectors[0])
         try:
             if not exists:

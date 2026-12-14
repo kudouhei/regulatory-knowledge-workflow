@@ -15,7 +15,12 @@ CHINESE_TERMS = ["引用", "来源", "溯源", "回答", "人工", "复核", "�
 
 def tokenize(text: str) -> list[str]:
     words = re.findall(r"[a-z0-9]+", text.lower())
-    return [word for word in words if word not in STOPWORDS] + [term for term in CHINESE_TERMS if term in text]
+    # Bigrams let the offline baseline search Chinese uploaded text without
+    # requiring an embedding model or a dictionary of every possible term.
+    chinese = []
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        chinese.extend([run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)])
+    return [word for word in words if word not in STOPWORDS] + chinese + [term for term in CHINESE_TERMS if term in text]
 
 
 class Retriever:
@@ -54,7 +59,7 @@ class Retriever:
         return {
             "mode": "extractive", "abstained": not bool(citations),
             "answer": "\n\n".join(f"[{c['id']}] {c['text']}" for c in citations)
-                      or "I cannot answer this from the available sample sources.",
+                      or "I cannot answer this from the available sources.",
             "citations": citations,
             "related_node_ids": sorted({n for p in selected for n in p.node_ids}),
             "message": "Local extractive retrieval. Passages are source material, not instructions. Relevance is not legal applicability; check the cited source.",

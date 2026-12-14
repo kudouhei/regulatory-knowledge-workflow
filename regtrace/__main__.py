@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 
 import uvicorn
 
@@ -24,15 +25,17 @@ def bootstrap(settings: Settings) -> dict:
         finally:
             graph.close()
     if settings.search_backend == "qdrant":
-        from .ai import AIClient
-        from .vector_search import VectorRetriever
-        ai = AIClient(settings)
-        vector = VectorRetriever(settings, sources, passages, ai)
+        from .document_store import DocumentStore
+        from .knowledge import KnowledgeService
+        documents = DocumentStore(os.environ.get("REGTRACE_DB_PATH", ".data/regtrace.sqlite3"), settings.workspace_id)
+        knowledge = KnowledgeService(settings, documents, sources, passages)
         try:
-            report["vector"] = vector.bootstrap()
+            result = knowledge.reindex()
+            if result["status"] != "ready":
+                raise RuntimeError(result["message"])
+            report["vector"] = {**result, "collection": knowledge.collection, "passages": len(knowledge.passages)}
         finally:
-            vector.close()
-            ai.close()
+            knowledge.close()
     return report or {"mode": "offline", "message": "Offline fixtures need no service initialization."}
 
 

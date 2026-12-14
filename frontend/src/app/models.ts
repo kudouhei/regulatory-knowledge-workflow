@@ -120,6 +120,48 @@ export interface SearchResult {
   };
 }
 
+export interface DocumentIndexing {
+  status: "ready" | "pending" | "error";
+  message: string;
+}
+
+export interface DocumentSummary {
+  id: string;
+  filename: string;
+  media_type: string;
+  size_bytes: number;
+  sha256: string;
+  uploaded_at: string;
+  pages: number | null;
+  paragraphs: number;
+  characters: number;
+  chunk_count: number;
+  warnings: string[];
+  source_id: string;
+}
+
+export interface DocumentChunk {
+  id: string;
+  section: string;
+  text: string;
+}
+
+export interface DocumentDetail {
+  document: DocumentSummary;
+  chunks: DocumentChunk[];
+}
+
+export interface DocumentLibrary {
+  documents: DocumentSummary[];
+  indexing: DocumentIndexing;
+}
+
+export interface DocumentUpload {
+  document: DocumentSummary;
+  duplicate: boolean;
+  indexing: DocumentIndexing;
+}
+
 export type IntegrationStatus =
   | "ready"
   | "unavailable"
@@ -174,6 +216,8 @@ export function statusClass(status: AnalysisStatus): string {
   }[status];
 }
 export function sourceURL(value?: string | null): string | null {
+  if (value && /^\/api\/documents\/[a-f0-9]{32}\/file$/.test(value))
+    return value;
   try {
     const url = new URL(value || "");
     return ["http:", "https:"].includes(url.protocol) ? url.href : null;

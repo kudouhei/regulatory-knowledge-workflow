@@ -45,7 +45,7 @@ class Scenario(Contract):
 class Source(Contract):
     id: str
     title: str
-    kind: Literal["official_context", "synthetic_internal_policy"]
+    kind: Literal["official_context", "synthetic_internal_policy", "uploaded_document"]
     url: str | None = None
     version: str
     description: str
